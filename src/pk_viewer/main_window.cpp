@@ -44,30 +44,6 @@ namespace pk_viewer {
 
 namespace {
 
-// CRC-32/MPEG-2 matching DarkflameServer AssetManager::crc32b().
-// Polynomial 0x04C11DB7, init 0xFFFFFFFF, no final XOR.
-uint32_t crc32_mpeg2(uint32_t crc, const void* data, size_t len) {
-    auto* bytes = static_cast<const uint8_t*>(data);
-    for (size_t i = 0; i < len; ++i) {
-        crc ^= static_cast<uint32_t>(bytes[i]) << 24;
-        for (int j = 0; j < 8; ++j) {
-            uint32_t msb = crc >> 31;
-            crc <<= 1;
-            if (msb) crc ^= 0x04C11DB7;
-        }
-    }
-    return crc;
-}
-
-// Compute the pack CRC for a normalized path (lowercase, backslashes).
-// Matches DarkflameServer: crc32b(crc32b(0xFFFFFFFF, path), "\0\0\0\0")
-uint32_t computePackCrc(const std::string& path) {
-    static const uint8_t null_term[4] = {0, 0, 0, 0};
-    uint32_t crc = crc32_mpeg2(0xFFFFFFFF, path.data(), path.size());
-    crc = crc32_mpeg2(crc, null_term, 4);
-    return crc;
-}
-
 } // anonymous namespace
 
 MainWindow::MainWindow(QWidget* parent)
@@ -165,7 +141,7 @@ bool MainWindow::openFile(const QString& path) {
     packs_.push_back(std::move(pack));
 
     // Load manifest if we have a client root
-    if (crcMap_.empty() && !clientRoot_.isEmpty()) {
+    if (!manifest_ && !clientRoot_.isEmpty()) {
         loadManifest();
         loadPki();
     }
@@ -175,7 +151,7 @@ bool MainWindow::openFile(const QString& path) {
     uint32_t entries = static_cast<uint32_t>(packs_[0].archive->entry_count());
     statusLabel_->setText(
         QString("Entries: %1 | Resolved: %2")
-            .arg(entries).arg(crcMap_.size()));
+            .arg(entries).arg(manifestCount()));
 
     buildTree();
     return true;
@@ -205,7 +181,7 @@ void MainWindow::loadClientRoot(const QString& root) {
         QString("Packs: %1 | Entries: %2 | Resolved: %3")
             .arg(packs_.size())
             .arg(totalEntries)
-            .arg(crcMap_.size()));
+            .arg(manifestCount()));
 
     if (packs_.size() == 1) {
         setWindowTitle(QString("PK Viewer - %1").arg(packs_[0].name));
@@ -396,7 +372,7 @@ void MainWindow::loadSd0Folder(const QString& dir) {
 
     packs_ = std::move(results);
     clientRoot_.clear();
-    crcMap_.clear();
+    manifest_.reset();
     pki_ = lu::assets::PkiFile{};
 
     setWindowTitle(QString("PK Viewer - %1 (SD0 folder)").arg(QFileInfo(dir).fileName()));
@@ -408,7 +384,7 @@ void MainWindow::loadSd0Folder(const QString& dir) {
 }
 
 void MainWindow::loadManifest() {
-    crcMap_.clear();
+    manifest_.reset();
     if (clientRoot_.isEmpty()) return;
 
     QStringList tryPaths = {
@@ -418,30 +394,12 @@ void MainWindow::loadManifest() {
 
     for (const auto& path : tryPaths) {
         QFile f(path);
-        if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
-
-        bool inFiles = false;
-        while (!f.atEnd()) {
-            QString line = f.readLine().trimmed();
-            if (line == "[files]") { inFiles = true; continue; }
-            if (line.startsWith('[')) { inFiles = false; continue; }
-            if (!inFiles || line.isEmpty()) continue;
-
-            int comma = line.indexOf(',');
-            if (comma <= 0) continue;
-            QString filePath = line.left(comma);
-
-            // CRC-32/MPEG-2 of lowercase backslash path + 4 null bytes.
-            // Matching DarkflameServer AssetManager::crc32b() with NULL_TERMINATOR.
-            std::string normalized = filePath.toLower().toStdString();
-            std::replace(normalized.begin(), normalized.end(), '/', '\\');
-            if (normalized.rfind("client\\res\\", 0) != 0)
-                normalized = "client\\res\\" + normalized;
-
-            uint32_t crc = computePackCrc(normalized);
-            crcMap_[crc] = filePath.toStdString();
-        }
-        if (!crcMap_.empty()) break;
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        QByteArray raw = f.readAll();
+        auto files = lu::assets::manifest_parse(std::string_view(raw.constData(), static_cast<size_t>(raw.size())));
+        if (files.empty()) continue;
+        manifest_ = std::make_unique<lu::assets::PackManifestIndex>(std::move(files));
+        break;
     }
 }
 
@@ -519,7 +477,7 @@ void MainWindow::buildTree() {
                 ? new QTreeWidgetItem(parent)
                 : new QTreeWidgetItem(tree_);
 
-            QString name = resolveFilename(entry.crc);
+            QString name = resolveFilename(entry);
             if (name.isEmpty())
                 name = QString("0x%1").arg(entry.crc, 8, 16, QChar('0'));
 
@@ -578,10 +536,10 @@ void MainWindow::buildTree() {
     }
 }
 
-QString MainWindow::resolveFilename(uint32_t crc) const {
-    auto it = crcMap_.find(crc);
-    if (it != crcMap_.end())
-        return QString::fromStdString(it->second);
+QString MainWindow::resolveFilename(const lu::assets::PackIndexEntry& entry) const {
+    if (!manifest_) return {};
+    if (const auto* m = manifest_->resolve(entry))
+        return QString::fromStdString(m->path);
     return {};
 }
 
@@ -1058,7 +1016,7 @@ void MainWindow::onExtractAll() {
             continue;
         }
         packs_[pi].archive->for_each([&](size_t index, const lu::assets::PackIndexEntry& entry) {
-            QString name = resolveFilename(entry.crc);
+            QString name = resolveFilename(entry);
             if (name.isEmpty())
                 name = QString("%1/entry_%2.bin").arg(packs_[pi].name).arg(index);
 

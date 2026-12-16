@@ -28,7 +28,7 @@ pk_viewer [file.pk]
 
 **Features:**
 - Open a single .pk file or set a client root to auto-load all .pk archives with multithreaded parallel loading
-- CRC-to-filename resolution using `versions/trunk.txt` manifest and `primary.pki` pack index
+- Filename resolution using the `versions/trunk.txt` manifest (by pack key, then MD5 and size, so paths that share a key are told apart) and the `primary.pki` pack index
 - File type detection from resolved filename extensions and magic bytes
 - Search/filter box for finding files by name or type across all loaded packs
 - Extract individual files, multiple selected files, or all files preserving directory structure

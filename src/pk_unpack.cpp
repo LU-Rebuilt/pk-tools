@@ -3,29 +3,38 @@
 // Usage:
 //   pk_unpack <client_dir> <output_dir> [manifest]
 //
-// <client_dir>  Root of the packed client (must contain res/pack/).
+// <client_dir>  Root of the packed client (must contain res/pack/, or client/res/pack/).
 // <output_dir>  Destination directory (created if needed). Files are written
 //               preserving their original relative paths.
 // [manifest]    Optional path to a manifest file (trunk.txt / hotfix.txt).
-//               If omitted, searches <client_dir>/versions/trunk.txt and
-//               <client_dir>/client/versions/trunk.txt automatically.
-//               Without a manifest, files are extracted as entry_<crc>.bin.
+//               If omitted, versions/trunk.txt (then hotfix.txt) is looked for beside
+//               and inside the client folder.
 //
-// The manifest maps filenames to CRCs so files can be extracted with their
-// correct paths. The CRC algorithm is CRC-32/ISO-HDLC (poly 0xEDB88320)
-// applied to the lowercase backslash-normalised path.
+// Packs index files by a key computed from the path (lu-assets pack_catalog.h; the
+// client's PackCatalog::ComputePackCatalogKey). The manifest supplies the paths. Each
+// pack's own records are walked, and a record is named by the manifest entry whose key,
+// MD5 and size match it. That matters when two paths share a key: LU's manifests have
+// three such pairs, and a pack record holds only one of the two files.
 //
-// Files not referenced by the manifest (e.g. audio assets) are still
-// extracted as crc_<hex>.bin in an _unknown/ subdirectory so no data is lost.
+// When the same path turns up in several packs, the copy whose MD5 matches the manifest
+// wins, then the copy in the pack primary.pki names (the one the client reads).
+//
+// Records no manifest path explains (e.g. audio assets) are still extracted, as
+// _unknown/crc_<hex>.bin. A record whose key several paths share but whose bytes match
+// none of them goes to _collisions/<hex>/<md5>.bin.
 
-#include "netdevil/archive/vfs/vfs.h"
+#include "netdevil/archive/manifest/manifest.h"
 #include "netdevil/archive/pk/pk_reader.h"
+#include "netdevil/archive/pki/pki_reader.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
+#include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -35,82 +44,47 @@ namespace fs = std::filesystem;
 
 static void print_help() {
     std::fprintf(stderr,
-        "pk_unpack — Extract a packed LEGO Universe client to disk\n"
-        "\n"
+        "pk_unpack — Extract a packed LEGO Universe client\n\n"
         "Usage: pk_unpack <client_dir> <output_dir> [manifest]\n"
         "\n"
-        "  client_dir   Packed client root (must contain res/pack/)\n"
-        "  output_dir   Destination directory (created if needed)\n"
+        "  client_dir   Root of the packed client (contains res/pack/)\n"
+        "  output_dir   Output directory (created if needed)\n"
         "  manifest     Optional manifest file (trunk.txt / hotfix.txt).\n"
-        "               Searched automatically in <client_dir>/versions/ if omitted.\n"
+        "               Auto-detected from versions/ if not given.\n"
         "\n"
-        "Without a manifest, files are extracted as crc_<hex>.bin.\n"
+        "Without a manifest, files are extracted as _unknown/crc_<hex>.bin.\n"
         "Files matching the manifest are extracted with their original paths.\n");
 }
 
-// CRC-32/ISO-HDLC matching the LU pack file CRC algorithm.
-static uint32_t pack_crc(const std::string& normalized) {
-    uint32_t crc = 0xFFFFFFFF;
-    for (unsigned char c : normalized) {
-        crc ^= c;
-        for (int i = 0; i < 8; ++i)
-            crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1u));
-    }
-    return crc ^ 0xFFFFFFFF;
-}
-
-static std::string normalize_path(const std::string& path) {
-    std::string r = path;
-    std::transform(r.begin(), r.end(), r.begin(),
+static std::string lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
         [](unsigned char c) { return c == '\\' ? '/' : static_cast<char>(std::tolower(c)); });
-    return r;
+    return s;
 }
 
-// Parse a manifest file and return crc → relative path map.
-// Manifest format: [files] section, one entry per line:
-//   path,Bsize,Bchecksum,Asize,Achecksum,line_checksum
-static std::unordered_map<uint32_t, std::string> load_manifest(const fs::path& manifest_path) {
-    std::unordered_map<uint32_t, std::string> result;
+// Output path for a manifest path: lowercase, forward slashes, without "client/res/".
+static std::string output_rel(const std::string& manifest_path) {
+    std::string p = lower(manifest_path);
+    if (p.rfind("client/res/", 0) == 0) return p.substr(11);
+    if (p.rfind("client/", 0) == 0) return p.substr(7);
+    return p;
+}
 
-    std::ifstream f(manifest_path);
-    if (!f) return result;
-
-    bool in_files = false;
-    std::string line;
-    while (std::getline(f, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line == "[files]") { in_files = true; continue; }
-        if (!line.empty() && line.front() == '[') { in_files = false; continue; }
-        if (!in_files || line.empty()) continue;
-
-        auto comma = line.find(',');
-        if (comma == std::string::npos) continue;
-        std::string file_path = line.substr(0, comma);
-
-        // Normalise: lowercase, backslash, strip leading "client/res/" or "client\"
-        std::string norm = normalize_path(file_path);
-        std::replace(norm.begin(), norm.end(), '/', '\\');
-        // Ensure path starts with client\res\ for CRC matching
-        if (norm.substr(0, 11) != "client\\res\\")
-            norm = "client\\res\\" + norm;
-
-        uint32_t crc = pack_crc(norm);
-        // Store the forward-slash path without the client\res\ prefix for output
-        std::string out_path = normalize_path(file_path);
-        // Strip "client/res/" or "client/" prefix if present
-        if (out_path.substr(0, 11) == "client/res/") out_path = out_path.substr(11);
-        else if (out_path.substr(0, 7) == "client/") out_path = out_path.substr(7);
-
-        result[crc] = out_path;
-    }
-    return result;
+static std::optional<std::vector<uint8_t>> read_all(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) return std::nullopt;
+    auto sz = in.tellg();
+    in.seekg(0);
+    std::vector<uint8_t> data(static_cast<size_t>(sz));
+    in.read(reinterpret_cast<char*>(data.data()), sz);
+    return data;
 }
 
 static bool write_file(const fs::path& path, const std::vector<uint8_t>& data) {
     fs::create_directories(path.parent_path());
-    std::ofstream out(path, std::ios::binary);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
     if (!out) return false;
-    out.write(reinterpret_cast<const char*>(data.data()), data.size());
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
     return out.good();
 }
 
@@ -126,11 +100,11 @@ int main(int argc, char* argv[]) {
     fs::path client_dir(argv[1]);
     fs::path output_dir(argv[2]);
     fs::path manifest_path = argc >= 4 ? fs::path(argv[3]) : fs::path{};
+    fs::path install_dir = client_dir;
 
     // Validate: must have res/pack/
     fs::path pack_dir = client_dir / "res" / "pack";
     if (!fs::exists(pack_dir)) {
-        // Try client/ subdirectory (0.179.12 layout)
         pack_dir = client_dir / "client" / "res" / "pack";
         if (!fs::exists(pack_dir)) {
             std::fprintf(stderr, "Error: no res/pack/ directory found in '%s'\n",
@@ -138,29 +112,48 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         client_dir = client_dir / "client";
+    } else {
+        install_dir = client_dir.parent_path();
     }
+    std::vector<fs::path> version_dirs = {client_dir / "versions", install_dir / "versions"};
 
-    // Find manifest if not specified
     if (manifest_path.empty()) {
-        for (auto& candidate : {
-            client_dir / "versions" / "trunk.txt",
-            client_dir / "versions" / "hotfix.txt",
-        }) {
-            if (fs::exists(candidate)) { manifest_path = candidate; break; }
+        for (const auto& dir : version_dirs) {
+            for (const char* name : {"trunk.txt", "hotfix.txt"}) {
+                if (manifest_path.empty() && fs::exists(dir / name)) manifest_path = dir / name;
+            }
         }
     }
 
-    // Load manifest (may be empty if no manifest found)
-    std::unordered_map<uint32_t, std::string> crc_to_path;
+    std::unique_ptr<lu::assets::PackManifestIndex> manifest;
     if (!manifest_path.empty() && fs::exists(manifest_path)) {
-        crc_to_path = load_manifest(manifest_path);
+        auto raw = read_all(manifest_path);
+        std::string text(raw ? reinterpret_cast<const char*>(raw->data()) : "", raw ? raw->size() : 0);
+        manifest = std::make_unique<lu::assets::PackManifestIndex>(lu::assets::manifest_parse(text));
         std::fprintf(stderr, "Manifest: %s (%zu file entries)\n",
-            manifest_path.string().c_str(), crc_to_path.size());
+            manifest_path.string().c_str(), manifest->size());
     } else {
-        std::fprintf(stderr, "No manifest found — files will be named by CRC\n");
+        std::fprintf(stderr, "No manifest found: files will be named by CRC\n");
     }
 
-    // Load all .pk archives
+    // primary.pki: the pack the client reads each key from.
+    std::unordered_map<uint32_t, std::string> catalog_pack;
+    for (const auto& dir : version_dirs) {
+        if (!catalog_pack.empty() || !fs::exists(dir / "primary.pki")) continue;
+        try {
+            auto raw = read_all(dir / "primary.pki");
+            if (!raw) continue;
+            auto pki = lu::assets::pki_parse(*raw);
+            for (const auto& e : pki.entries) {
+                if (e.pack_index < pki.pack_paths.size())
+                    catalog_pack[e.crc] = lower(fs::path(pki.pack_path_normalized(e.pack_index)).filename().string());
+            }
+            std::fprintf(stderr, "Catalog: %s (%zu keys)\n", (dir / "primary.pki").string().c_str(), catalog_pack.size());
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "Catalog: cannot read %s: %s\n", (dir / "primary.pki").string().c_str(), e.what());
+        }
+    }
+
     std::vector<fs::path> pk_files;
     for (auto& e : fs::directory_iterator(pack_dir)) {
         if (e.is_regular_file() && e.path().extension() == ".pk")
@@ -174,53 +167,68 @@ int main(int argc, char* argv[]) {
     }
     std::fprintf(stderr, "Found %zu .pk archives\n", pk_files.size());
 
-    size_t extracted = 0, named = 0, unnamed = 0, failed = 0;
+    // Output path → rank of the copy written there: 2 MD5 matches the manifest,
+    // 1 from the catalog's pack, 0 any other copy.
+    std::unordered_map<std::string, int> written;
+    size_t extracted = 0, named = 0, verified_count = 0, unnamed = 0, collisions = 0,
+           duplicates = 0, failed = 0;
 
     for (auto& pk_path : pk_files) {
-        std::ifstream in(pk_path, std::ios::binary | std::ios::ate);
-        if (!in) { std::fprintf(stderr, "  skip: cannot open %s\n", pk_path.filename().string().c_str()); continue; }
-        auto sz = in.tellg(); in.seekg(0);
-        std::vector<uint8_t> pk_data(static_cast<size_t>(sz));
-        in.read(reinterpret_cast<char*>(pk_data.data()), sz);
+        auto pk_data = read_all(pk_path);
+        if (!pk_data) { std::fprintf(stderr, "  skip: cannot open %s\n", pk_path.filename().string().c_str()); continue; }
+        std::string pack_name = lower(pk_path.filename().string());
 
-        lu::assets::PkArchive pk(pk_data);
+        lu::assets::PkArchive pk(*pk_data);
         std::fprintf(stderr, "  %s: %zu entries\n", pk_path.filename().string().c_str(), pk.entry_count());
 
         pk.for_each([&](size_t, const lu::assets::PackIndexEntry& entry) {
-            fs::path out_path;
-            auto it = crc_to_path.find(entry.crc);
-            if (it != crc_to_path.end()) {
-                out_path = output_dir / it->second;
-                ++named;
+            char hex[16];
+            std::snprintf(hex, sizeof(hex), "%08x", entry.crc);
+            std::string rel;
+            int rank = 0;
+            bool verified = false;
+            const lu::assets::ManifestFile* m = manifest ? manifest->resolve(entry, &verified) : nullptr;
+            if (m) {
+                rel = output_rel(m->path);
+                auto c = catalog_pack.find(entry.crc);
+                rank = verified ? 2 : (c != catalog_pack.end() && c->second == pack_name ? 1 : 0);
+            } else if (manifest && !manifest->candidates(entry.crc).empty()) {
+                std::string md5(entry.uncompressed_hash, strnlen(entry.uncompressed_hash, 32));
+                rel = std::string("_collisions/") + hex + "/" + lower(md5) + ".bin";
+                ++collisions;
             } else {
-                char hex[16];
-                std::snprintf(hex, sizeof(hex), "%08x", entry.crc);
-                out_path = output_dir / "_unknown" / (std::string("crc_") + hex + ".bin");
-                ++unnamed;
+                rel = std::string("_unknown/crc_") + hex + ".bin";
             }
 
-            // Skip if already extracted (same file may appear in multiple packs)
-            if (fs::exists(out_path)) { ++extracted; return; }
+            auto prev = written.find(rel);
+            if (prev != written.end() && prev->second >= rank) { ++duplicates; return; }
 
             try {
                 auto data = pk.extract(entry);
-                if (write_file(out_path, data)) {
-                    ++extracted;
-                } else {
-                    std::fprintf(stderr, "    write failed: %s\n", out_path.string().c_str());
+                if (!write_file(output_dir / rel, data)) {
+                    std::fprintf(stderr, "    write failed: %s\n", (output_dir / rel).string().c_str());
                     ++failed;
+                    return;
                 }
+                if (prev == written.end()) {
+                    ++extracted;
+                    if (m) { ++named; if (verified) ++verified_count; }
+                    else if (rel.rfind("_unknown/", 0) == 0) ++unnamed;
+                }
+                written[rel] = rank;
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "    extract error crc=%08x: %s\n", entry.crc, e.what());
+                std::fprintf(stderr, "    extract error crc=%s: %s\n", hex, e.what());
                 ++failed;
             }
         });
     }
 
     std::fprintf(stderr,
-        "\nDone: %zu extracted (%zu named, %zu unnamed), %zu failed\n"
+        "\nDone: %zu files (%zu named, %zu of them MD5-verified; %zu unnamed; %zu unresolved key collisions),\n"
+        "      %zu duplicate records skipped, %zu failed\n"
         "Output: %s\n",
-        extracted, named, unnamed, failed, output_dir.string().c_str());
+        extracted, named, verified_count, unnamed, collisions, duplicates, failed,
+        output_dir.string().c_str());
 
     return failed > 0 ? 1 : 0;
 }

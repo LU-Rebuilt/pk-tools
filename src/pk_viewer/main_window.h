@@ -1,5 +1,8 @@
 #pragma once
 
+#include "netdevil/archive/manifest/manifest.h"
+#include <memory>
+
 #include "netdevil/archive/pk/pk_reader.h"
 #include "netdevil/archive/pki/pki_reader.h"
 #include "netdevil/archive/sd0/sd0_reader.h"
@@ -60,7 +63,9 @@ private:
     void buildTree();
     void loadManifest();
     void loadAllPacks();
-    QString resolveFilename(uint32_t crc) const;
+    // Manifest path of a pack record. Two paths can share a key; the record's MD5 and
+    // size pick the right one (lu-assets PackManifestIndex).
+    QString resolveFilename(const lu::assets::PackIndexEntry& entry) const;
     QString detectFileType(const std::vector<uint8_t>& data) const;
     DetectedFile detectFile(const std::vector<uint8_t>& data) const;
     QString formatSize(uint32_t bytes) const;
@@ -77,8 +82,9 @@ private:
     QString clientRoot_;
     bool hasVersions_ = false;
 
-    // CRC → filename mapping (from trunk.txt)
-    std::unordered_map<uint32_t, std::string> crcMap_;
+    // Manifest paths by pack key (from trunk.txt)
+    std::unique_ptr<lu::assets::PackManifestIndex> manifest_;
+    size_t manifestCount() const { return manifest_ ? manifest_->size() : 0; }
 
     // PKI data (pack file paths + CRC → pack index), parsed via the shared pki_reader.
     lu::assets::PkiFile pki_;
