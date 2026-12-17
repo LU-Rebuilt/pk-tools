@@ -178,7 +178,14 @@ int main(int argc, char* argv[]) {
         if (!pk_data) { std::fprintf(stderr, "  skip: cannot open %s\n", pk_path.filename().string().c_str()); continue; }
         std::string pack_name = lower(pk_path.filename().string());
 
-        lu::assets::PkArchive pk(*pk_data);
+        std::unique_ptr<lu::assets::PkArchive> archive;
+        try {
+            archive = std::make_unique<lu::assets::PkArchive>(*pk_data);
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "  skip: %s: %s\n", pk_path.filename().string().c_str(), e.what());
+            continue;
+        }
+        const lu::assets::PkArchive& pk = *archive;
         std::fprintf(stderr, "  %s: %zu entries\n", pk_path.filename().string().c_str(), pk.entry_count());
 
         pk.for_each([&](size_t, const lu::assets::PackIndexEntry& entry) {

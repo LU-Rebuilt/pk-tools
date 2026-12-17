@@ -37,7 +37,7 @@ int main(int argc, char* argv[]) {
         pk.for_each([&](size_t idx, const lu::assets::PackIndexEntry& entry) {
             std::cout << "  [" << idx << "] crc=0x" << std::hex << entry.crc
                       << " size=" << std::dec << entry.uncompressed_size
-                      << " compressed=" << (entry.is_compressed ? "yes" : "no")
+                      << " compressed=" << ((entry.is_compressed & 0xFF) ? "yes" : "no")
                       << " offset=" << entry.data_offset << "\n";
 
             // Extract to output directory

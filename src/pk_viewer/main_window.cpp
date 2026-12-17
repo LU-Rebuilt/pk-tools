@@ -417,13 +417,16 @@ void MainWindow::loadPki() {
         if (!f.open(QIODevice::ReadOnly)) continue;
 
         QByteArray raw = f.readAll();
-        auto parsed = lu::assets::pki_parse(std::span<const uint8_t>(
-            reinterpret_cast<const uint8_t*>(raw.constData()),
-            static_cast<size_t>(raw.size())));
-        if (parsed.pack_paths.empty()) continue;
-
-        pki_ = std::move(parsed);
-        break;
+        try {
+            auto parsed = lu::assets::pki_parse(std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(raw.constData()),
+                static_cast<size_t>(raw.size())));
+            if (parsed.pack_paths.empty()) continue;
+            pki_ = std::move(parsed);
+            break;
+        } catch (const std::exception&) {
+            continue;  // not a version-3 index the client would read
+        }
     }
 }
 
@@ -483,7 +486,7 @@ void MainWindow::buildTree() {
 
             item->setText(0, name);
             item->setText(1, formatSize(entry.uncompressed_size));
-            item->setText(2, (entry.is_compressed & 1)
+            item->setText(2, (entry.is_compressed & 0xFF)
                 ? formatSize(entry.compressed_size) : "---");
             // Detect type from resolved filename extension
             QString type;
