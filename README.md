@@ -28,11 +28,11 @@ pk_viewer [file.pk]
 
 **Features:**
 - Open a single .pk file or set a client root to auto-load all .pk archives with multithreaded parallel loading
-- Filename resolution using the `versions/trunk.txt` manifest (by pack key, then MD5 and size, so paths that share a key are told apart) and the `primary.pki` pack index
+- Filename resolution using the `versions/trunk.txt` manifest (by pack key, then MD5 and size, so paths that share a key are told apart)
 - File type detection from resolved filename extensions and magic bytes
 - Search/filter box for finding files by name or type across all loaded packs
 - Extract individual files, multiple selected files, or all files preserving directory structure
-- Double-click to open NIF, HKX, LXFML, LXF, and FDB files directly in their respective viewers
+- Double-click to detect a file's type from its content
 - Multi-pack tree view with expandable pack nodes
 
 **Keyboard shortcuts:**
@@ -41,7 +41,7 @@ pk_viewer [file.pk]
 - `Ctrl+E` — Extract selected entries
 - `Ctrl+Shift+E` — Extract all entries
 
-**Setup:** Set the client root to the game's install directory (the folder containing `versions/` and `client/`). The viewer loads `versions/trunk.txt` for filename resolution and `versions/primary.pki` for CRC-to-pack mapping.
+**Setup:** Set the client root to the game's install directory (the folder containing `versions/` and `client/`). The viewer loads `versions/trunk.txt` for the file names.
 
 ## Building
 

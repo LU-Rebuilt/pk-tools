@@ -4,7 +4,6 @@
 #include <memory>
 
 #include "netdevil/archive/pk/pk_reader.h"
-#include "netdevil/archive/pki/pki_reader.h"
 #include "netdevil/archive/sd0/sd0_reader.h"
 
 #include <QMainWindow>
@@ -69,7 +68,12 @@ private:
     QString detectFileType(const std::vector<uint8_t>& data) const;
     DetectedFile detectFile(const std::vector<uint8_t>& data) const;
     QString formatSize(uint32_t bytes) const;
-    void extractEntry(int packIdx, int entryIdx, const QString& destPath);
+    struct Extract { int pack, entry; QString name; };
+    std::vector<uint8_t> entryData(int packIdx, int entryIdx) const;
+    // The path below the output folder. resolved: its name from the manifest, or empty.
+    QString entryFileName(int packIdx, int entryIdx, const QString& resolved) const;
+    // Two different files with one path both get written, the second with its pack in the name.
+    void extractEntries(const QList<Extract>& entries, const QString& dir);
 
     QTreeWidget* tree_ = nullptr;
     QLineEdit* searchBox_ = nullptr;
@@ -86,10 +90,6 @@ private:
     std::unique_ptr<lu::assets::PackManifestIndex> manifest_;
     size_t manifestCount() const { return manifest_ ? manifest_->size() : 0; }
 
-    // PKI data (pack file paths + CRC → pack index), parsed via the shared pki_reader.
-    lu::assets::PkiFile pki_;
-
-    void loadPki();
 };
 
 } // namespace pk_viewer

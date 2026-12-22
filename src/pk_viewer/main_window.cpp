@@ -14,6 +14,9 @@
 #include "forkparticle/psb/psb_reader.h"
 #include "lego/brick_geometry/brick_geometry_reader.h"
 
+#include <QCryptographicHash>
+#include <QDir>
+#include <QHash>
 #include <QMenuBar>
 #include <QStatusBar>
 #include <QFileDialog>
@@ -143,7 +146,6 @@ bool MainWindow::openFile(const QString& path) {
     // Load manifest if we have a client root
     if (!manifest_ && !clientRoot_.isEmpty()) {
         loadManifest();
-        loadPki();
     }
 
     setWindowTitle(QString("PK Viewer - %1").arg(QFileInfo(path).fileName()));
@@ -165,7 +167,6 @@ void MainWindow::loadClientRoot(const QString& root) {
                    QDir(root + "/client/versions").exists();
 
     loadManifest();
-    loadPki();
 
     if (hasVersions_) {
         loadAllPacks();
@@ -373,7 +374,6 @@ void MainWindow::loadSd0Folder(const QString& dir) {
     packs_ = std::move(results);
     clientRoot_.clear();
     manifest_.reset();
-    pki_ = lu::assets::PkiFile{};
 
     setWindowTitle(QString("PK Viewer - %1 (SD0 folder)").arg(QFileInfo(dir).fileName()));
     buildTree();
@@ -400,33 +400,6 @@ void MainWindow::loadManifest() {
         if (files.empty()) continue;
         manifest_ = std::make_unique<lu::assets::PackManifestIndex>(std::move(files));
         break;
-    }
-}
-
-void MainWindow::loadPki() {
-    pki_ = lu::assets::PkiFile{};
-    if (clientRoot_.isEmpty()) return;
-
-    QStringList tryPaths = {
-        clientRoot_ + "/versions/primary.pki",
-        clientRoot_ + "/client/versions/primary.pki",
-    };
-
-    for (const auto& path : tryPaths) {
-        QFile f(path);
-        if (!f.open(QIODevice::ReadOnly)) continue;
-
-        QByteArray raw = f.readAll();
-        try {
-            auto parsed = lu::assets::pki_parse(std::span<const uint8_t>(
-                reinterpret_cast<const uint8_t*>(raw.constData()),
-                static_cast<size_t>(raw.size())));
-            if (parsed.pack_paths.empty()) continue;
-            pki_ = std::move(parsed);
-            break;
-        } catch (const std::exception&) {
-            continue;  // not a version-3 index the client would read
-        }
     }
 }
 
@@ -922,27 +895,63 @@ QString MainWindow::formatSize(uint32_t bytes) const {
     return QString("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 2);
 }
 
-void MainWindow::extractEntry(int packIdx, int entryIdx, const QString& destPath) {
-    if (packIdx < 0 || packIdx >= static_cast<int>(packs_.size())) return;
-    try {
-        const auto& pack = packs_[packIdx];
-        std::vector<uint8_t> extracted;
-        const std::vector<uint8_t>* data = &pack.loose_data;
-        if (pack.archive) {
-            extracted = pack.archive->extract(static_cast<size_t>(entryIdx));
-            data = &extracted;
+// One entry's content. Throws if it cannot be read.
+std::vector<uint8_t> MainWindow::entryData(int packIdx, int entryIdx) const {
+    const auto& pack = packs_.at(packIdx);
+    return pack.archive ? pack.archive->extract(static_cast<size_t>(entryIdx)) : pack.loose_data;
+}
+
+static void writeFile(const QString& path, const std::vector<uint8_t>& data) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile out(path);
+    const auto size = static_cast<qint64>(data.size());
+    if (!out.open(QIODevice::WriteOnly) || out.write(reinterpret_cast<const char*>(data.data()), size) != size ||
+        !out.flush())
+        throw std::runtime_error(QString("Could not write %1: %2").arg(path, out.errorString()).toStdString());
+}
+
+QString MainWindow::entryFileName(int packIdx, int entryIdx, const QString& resolved) const {
+    const auto& pack = packs_.at(packIdx);
+    if (!pack.archive) return pack.loose_original_name;
+    if (!resolved.isEmpty()) return QString(resolved).replace('\\', '/');
+    return QString("%1/entry_%2.bin").arg(pack.name).arg(entryIdx);  // each pack counts its own entries
+}
+
+void MainWindow::extractEntries(const QList<Extract>& entries, const QString& dir) {
+    QHash<QString, QByteArray> written;  // lower-case path -> hash of its content
+    int count = 0;
+    QStringList errors;
+    for (const Extract& e : entries) {
+        try {
+            const auto data = entryData(e.pack, e.entry);
+            const QByteArray hash = QCryptographicHash::hash(
+                QByteArrayView(reinterpret_cast<const char*>(data.data()), static_cast<qsizetype>(data.size())),
+                QCryptographicHash::Md5);
+            QString path = QDir::cleanPath(dir + "/" + e.name);
+            if (!path.startsWith(QDir::cleanPath(dir) + "/"))
+                throw std::runtime_error("The name leads out of the folder: " + e.name.toStdString());
+            const auto same = written.constFind(path.toLower());
+            if (same != written.constEnd()) {
+                ++count;
+                if (*same == hash) continue;  // the same file in two packs
+                --count;
+                const QFileInfo fi(path);
+                path = QString("%1/%2 (%3 %4)%5").arg(fi.path(), fi.completeBaseName(), packs_.at(e.pack).name)
+                           .arg(e.entry).arg(fi.suffix().isEmpty() ? QString() : "." + fi.suffix());
+            }
+            writeFile(path, data);
+            written.insert(path.toLower(), hash);
+            ++count;
+        } catch (const std::exception& ex) {
+            errors << QString("%1: %2").arg(e.name, QString::fromUtf8(ex.what()));
         }
-        QFile out(destPath);
-        if (!out.open(QIODevice::WriteOnly)) {
-            QMessageBox::warning(this, "Error",
-                QString("Could not write:\n%1").arg(destPath));
-            return;
-        }
-        out.write(reinterpret_cast<const char*>(data->data()),
-                  static_cast<qint64>(data->size()));
-    } catch (const std::exception& e) {
-        QMessageBox::warning(this, "Error",
-            QString("Extraction failed:\n%1").arg(e.what()));
+    }
+    statusBar()->showMessage(QString("Extracted %1 files to %2").arg(count).arg(dir), 10000);
+    if (!errors.isEmpty()) {
+        QString text = QString("%1 of %2 files were not extracted:\n\n").arg(errors.size()).arg(entries.size());
+        text += errors.mid(0, 15).join('\n');
+        if (errors.size() > 15) text += QString("\n… and %1 more").arg(errors.size() - 15);
+        QMessageBox::warning(this, "Not Extracted", text);
     }
 }
 
@@ -964,16 +973,18 @@ void MainWindow::onExtractSelected() {
     if (entries.size() == 1) {
         int pi = entries[0]->data(0, Qt::UserRole).toInt();
         int ei = entries[0]->data(0, Qt::UserRole + 1).toInt();
-        QString name = entries[0]->text(0);
-        if (name.startsWith("0x")) name = QString("entry_%1.bin").arg(ei);
-        // Use just the filename part
-        name = QFileInfo(name).fileName();
+        const QString shown = entries[0]->text(0);
+        const QString name = QFileInfo(entryFileName(pi, ei, shown.startsWith("0x") ? QString() : shown)).fileName();
 
         QString path = qt_common::FileBrowserDialog::getSaveFileName(this,
             "Extract File", name, "All Files (*)");
         if (!path.isEmpty()) {
-            extractEntry(pi, ei, path);
-            statusBar()->showMessage(QString("Extracted: %1").arg(path), 5000);
+            try {
+                writeFile(path, entryData(pi, ei));
+                statusBar()->showMessage(QString("Extracted: %1").arg(path), 5000);
+            } catch (const std::exception& e) {
+                QMessageBox::warning(this, "Not Extracted", QString::fromUtf8(e.what()));
+            }
         }
     } else {
         QString dir = QFileDialog::getExistingDirectory(
@@ -981,22 +992,14 @@ void MainWindow::onExtractSelected() {
             QFileDialog::DontUseNativeDialog);
         if (dir.isEmpty()) return;
 
-        int count = 0;
+        QList<Extract> list;
         for (auto* item : entries) {
-            int pi = item->data(0, Qt::UserRole).toInt();
-            int ei = item->data(0, Qt::UserRole + 1).toInt();
-            QString name = item->text(0);
-            if (name.startsWith("0x")) name = QString("entry_%1.bin").arg(ei);
-
-            QString safeName = name;
-            safeName.replace('\\', '/');
-            QFileInfo fi(dir + "/" + safeName);
-            fi.absoluteDir().mkpath(".");
-            extractEntry(pi, ei, fi.absoluteFilePath());
-            count++;
+            const int pi = item->data(0, Qt::UserRole).toInt();
+            const int ei = item->data(0, Qt::UserRole + 1).toInt();
+            const QString shown = item->text(0);
+            list.append({pi, ei, entryFileName(pi, ei, shown.startsWith("0x") ? QString() : shown)});
         }
-        statusBar()->showMessage(
-            QString("Extracted %1 files to %2").arg(count).arg(dir), 5000);
+        extractEntries(list, dir);
     }
 }
 
@@ -1008,32 +1011,19 @@ void MainWindow::onExtractAll() {
         QFileDialog::DontUseNativeDialog);
     if (dir.isEmpty()) return;
 
-    int count = 0;
+    QList<Extract> list;
     for (int pi = 0; pi < static_cast<int>(packs_.size()); ++pi) {
         if (!packs_[pi].archive) {
             // Loose SD0-folder mode: one synthetic entry (index 0) per pack.
-            QFileInfo fi(dir + "/" + packs_[pi].loose_original_name);
-            fi.absoluteDir().mkpath(".");
-            extractEntry(pi, 0, fi.absoluteFilePath());
-            count++;
+            list.append({pi, 0, entryFileName(pi, 0, {})});
             continue;
         }
         packs_[pi].archive->for_each([&](size_t index, const lu::assets::PackIndexEntry& entry) {
-            QString name = resolveFilename(entry);
-            if (name.isEmpty())
-                name = QString("%1/entry_%2.bin").arg(packs_[pi].name).arg(index);
-
-            QString safeName = name;
-            safeName.replace('\\', '/');
-            QFileInfo fi(dir + "/" + safeName);
-            fi.absoluteDir().mkpath(".");
-            extractEntry(pi, static_cast<int>(index), fi.absoluteFilePath());
-            count++;
+            const int ei = static_cast<int>(index);
+            list.append({pi, ei, entryFileName(pi, ei, resolveFilename(entry))});
         });
     }
-
-    statusBar()->showMessage(
-        QString("Extracted all %1 files to %2").arg(count).arg(dir), 10000);
+    extractEntries(list, dir);
 }
 
 void MainWindow::onSearchChanged(const QString& text) {

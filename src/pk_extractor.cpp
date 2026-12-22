@@ -5,6 +5,7 @@
 #include <fstream>
 #include <filesystem>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -30,7 +31,9 @@ int main(int argc, char* argv[]) {
     std::vector<uint8_t> data(static_cast<size_t>(size));
     file.read(reinterpret_cast<char*>(data.data()), size);
 
+    int failed = 0;
     try {
+        fs::create_directories(output_dir);
         lu::assets::PkArchive pk(data);
         std::cout << "PK archive: " << pk.entry_count() << " entries\n";
 
@@ -46,9 +49,12 @@ int main(int argc, char* argv[]) {
                 std::string out_file = output_dir + "/entry_" + std::to_string(idx) + ".bin";
                 std::ofstream out(out_file, std::ios::binary);
                 out.write(reinterpret_cast<const char*>(extracted.data()), extracted.size());
+                out.close();
+                if (!out) throw std::runtime_error("cannot write " + out_file);
                 std::cout << "    -> " << out_file << " (" << extracted.size() << " bytes)\n";
             } catch (const std::exception& e) {
                 std::cerr << "    ERROR: " << e.what() << "\n";
+                ++failed;
             }
         });
     } catch (const std::exception& e) {
@@ -56,5 +62,6 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    return 0;
+    if (failed) std::cerr << failed << " entries were not extracted\n";
+    return failed ? 1 : 0;
 }
