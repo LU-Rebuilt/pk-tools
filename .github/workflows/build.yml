@@ -6,6 +6,10 @@ name: Build
 on:
   workflow_call:
     inputs:
+      macos:
+        description: Build for macOS as well
+        type: boolean
+        default: true
       artifact:
         description: Start of the archives' names
         type: string
@@ -34,8 +38,30 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y zlib1g-dev libsqlite3-dev libgl1-mesa-dev
 
+      # The libraries' sources. Without this every run clones all of them again, and one failed
+      # lookup of github.com fails the build. Branches among them are still brought up to date.
+      - name: Name of the machine's image
+        id: image
+        shell: bash
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Libraries of earlier runs
+        id: libraries
+        uses: actions/cache/restore@v4
+        with:
+          path: libraries
+          key: libraries-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('CMakeLists.txt') }}
+
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }}
+        run: cmake -B build "-DFETCHCONTENT_BASE_DIR=$PWD/libraries" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }}
+
+      # Before the build, so that only the sources are kept.
+      - name: Keep the libraries
+        if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: libraries
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -67,8 +93,30 @@ jobs:
           version: '6.7.*'
           cache: true
 
+      # The libraries' sources. Without this every run clones all of them again, and one failed
+      # lookup of github.com fails the build. Branches among them are still brought up to date.
+      - name: Name of the machine's image
+        id: image
+        shell: bash
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Libraries of earlier runs
+        id: libraries
+        uses: actions/cache/restore@v4
+        with:
+          path: libraries
+          key: libraries-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('CMakeLists.txt') }}
+
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }}
+        run: cmake -B build "-DFETCHCONTENT_BASE_DIR=$PWD/libraries" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }}
+
+      # Before the build, so that only the sources are kept.
+      - name: Keep the libraries
+        if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: libraries
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
 
       - name: Build
         run: cmake --build build --config Release --parallel
@@ -90,6 +138,7 @@ jobs:
 
   macos:
     name: macOS (x86_64 and arm64)
+    if: inputs.macos
     needs: linux
     # Intel machines: GitHub reports a capacity shortage only for its arm64 Macs, whose jobs are
     # cancelled when no machine turns up. Xcode builds both architectures here. Not macos-26: its SDK has no AGL, which Qt 6.7 links.
@@ -104,9 +153,31 @@ jobs:
           version: '6.7.*'
           cache: true
 
+      # The libraries' sources. Without this every run clones all of them again, and one failed
+      # lookup of github.com fails the build. Branches among them are still brought up to date.
+      - name: Name of the machine's image
+        id: image
+        shell: bash
+        run: echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: Libraries of earlier runs
+        id: libraries
+        uses: actions/cache/restore@v4
+        with:
+          path: libraries
+          key: libraries-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}-${{ hashFiles('CMakeLists.txt') }}
+
       # Homebrew's libraries are for one architecture only; the system's are for both.
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }} "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64" "-DCMAKE_IGNORE_PREFIX_PATH=/usr/local;/opt/homebrew"
+        run: cmake -B build "-DFETCHCONTENT_BASE_DIR=$PWD/libraries" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }} "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64" "-DCMAKE_IGNORE_PREFIX_PATH=/usr/local;/opt/homebrew"
+
+      # Before the build, so that only the sources are kept.
+      - name: Keep the libraries
+        if: steps.libraries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: libraries
+          key: ${{ steps.libraries.outputs.cache-primary-key }}
 
       - name: Build
         run: cmake --build build --config Release --parallel
