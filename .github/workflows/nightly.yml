@@ -3,9 +3,14 @@ name: Nightly
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', LICENSE]
 
 jobs:
   build:
+    # A newer push replaces a build that is still running, but never a release being published.
+    concurrency:
+      group: nightly-build
+      cancel-in-progress: true
     uses: ./.github/workflows/build.yml
     with:
       artifact: pk-tools-nightly
@@ -13,6 +18,9 @@ jobs:
 
   release:
     needs: build
+    concurrency:
+      group: nightly-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write

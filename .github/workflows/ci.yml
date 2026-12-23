@@ -1,8 +1,19 @@
 name: CI
 
+# Push to a branch named ci/<anything> to test it on every platform before it goes to main.
+
 on:
+  push:
+    branches: ['ci/**']
+    paths-ignore: ['**.md', LICENSE]
   pull_request:
     branches: [main]
+    paths-ignore: ['**.md', LICENSE]
+
+# A newer push to the same branch replaces the run of the older one.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   commit-lint:
