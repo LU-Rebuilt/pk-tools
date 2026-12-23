@@ -1,0 +1,154 @@
+name: Build
+
+# The one build that CI, Nightly and Release share. Linux goes first: a mistake that shows
+# there costs no Windows or macOS machine.
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: Start of the archives' names
+        type: string
+        required: true
+      macos_format:
+        description: Archive type for macOS, zip or tar.gz
+        type: string
+        default: zip
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.*'
+          cache: true
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev libsqlite3-dev libgl1-mesa-dev
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp build/pk_extractor build/pk_viewer dist/
+          tar -czf ${{ inputs.artifact }}-linux-x86_64.tar.gz -C dist .
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-linux-x86_64
+          path: ${{ inputs.artifact }}-linux-*
+          if-no-files-found: error
+
+  windows:
+    name: Windows
+    needs: linux
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.*'
+          cache: true
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp build/Release/*.exe dist/
+          for exe in dist/*.exe; do windeployqt "$exe" 2>/dev/null || true; done
+          7z a ${{ inputs.artifact }}-windows-x86_64.zip ./dist/*
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-windows-x86_64
+          path: ${{ inputs.artifact }}-windows-*
+          if-no-files-found: error
+
+  macos:
+    name: macOS (x86_64 and arm64)
+    needs: linux
+    # Intel machines: GitHub reports a capacity shortage only for its arm64 Macs, whose jobs are
+    # cancelled when no machine turns up. Xcode builds both architectures here. Not macos-26: its SDK has no AGL, which Qt 6.7 links.
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.*'
+          cache: true
+
+      # Homebrew's libraries are for one architecture only; the system's are for both.
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=${{ env.Qt6_DIR }} "-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64" "-DCMAKE_IGNORE_PREFIX_PATH=/usr/local;/opt/homebrew"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        env:
+          ARTIFACT: ${{ inputs.artifact }}
+          FORMAT: ${{ inputs.macos_format }}
+        run: |
+          for f in build/pk_extractor build/pk_viewer; do lipo "$f" -verify_arch x86_64 arm64; done
+          mkdir -p dist
+          APP=dist/PKTools.app
+          mkdir -p "$APP/Contents/MacOS"
+          cp build/pk_extractor build/pk_viewer "$APP/Contents/MacOS/"
+          cat > "$APP/Contents/Info.plist" << 'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>pk_extractor</string>
+            <key>CFBundleName</key><string>PKTools</string>
+            <key>CFBundleIdentifier</key><string>com.lu-rebuilt.pktools</string>
+            <key>CFBundleVersion</key><string>1.0</string>
+          </dict>
+          </plist>
+          PLIST
+          macdeployqt "$APP" -verbose=1
+          # arm64 Macs run signed code only.
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep "$APP"
+          # One archive for both architectures, under both of the names people download.
+          out="$ARTIFACT-macos-arm64.$FORMAT"
+          if [ "$FORMAT" = zip ]; then
+            (cd dist && zip -qry "../$out" PKTools.app)
+          else
+            tar -czf "$out" -C dist PKTools.app
+          fi
+          cp "$out" "$ARTIFACT-macos-x86_64.$FORMAT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}-macos
+          path: ${{ inputs.artifact }}-macos-*
+          if-no-files-found: error
