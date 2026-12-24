@@ -63,8 +63,9 @@ jobs:
           path: libraries
           key: ${{ steps.libraries.outputs.cache-primary-key }}
 
+      # With a number: without one, make starts every file at once and the machine can run out of memory
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 4
 
       - name: Package
         run: |
@@ -119,7 +120,7 @@ jobs:
           key: ${{ steps.libraries.outputs.cache-primary-key }}
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 4
 
       - name: Package
         shell: bash
@@ -180,7 +181,7 @@ jobs:
           key: ${{ steps.libraries.outputs.cache-primary-key }}
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 4
 
       - name: Package
         env:
