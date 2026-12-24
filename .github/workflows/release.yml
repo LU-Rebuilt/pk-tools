@@ -31,8 +31,15 @@ jobs:
         id: notes
         run: |
           CURRENT_TAG="${GITHUB_REF#refs/tags/}"
-          PREV_TAG=$(git tag --sort=-creatordate | grep -A1 "^${CURRENT_TAG}$" | tail -1)
-          TAG_MSG=$(git tag -l --format='%(contents)' "$CURRENT_TAG" | head -20)
+          git fetch -q --force --tags  # checkout leaves the tag without its message
+          PREV_TAG=$(git tag -l 'v*' --sort=-creatordate | grep -A1 "^${CURRENT_TAG}$" | tail -1)
+          TAG_MSG=$(git tag -l --format='%(contents)' "$CURRENT_TAG")
+
+          # A tag with notes of its own needs no list of commits
+          if [ "$(echo "$TAG_MSG" | wc -l)" -gt 3 ]; then
+            { echo 'BODY<<ENDOFNOTES'; echo "$TAG_MSG"; echo 'ENDOFNOTES'; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           {
             echo 'BODY<<ENDOFNOTES'
@@ -102,3 +109,4 @@ jobs:
         with:
           files: artifacts/*
           body: ${{ steps.notes.outputs.BODY }}
+          prerelease: ${{ contains(github.ref_name, '-') }}  # v1.0.0-beta.1

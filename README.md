@@ -18,6 +18,16 @@ pk_extractor <file.pk> [output_dir]
 
 Extracts each entry as `entry_N.bin`. Automatically decompresses SD0-compressed entries. Prints entry metadata (CRC, sizes, compression flag) to stdout.
 
+### pk_unpack
+
+Unpack a whole packed client into its folders, with the names from its manifest.
+
+```
+pk_unpack <client_dir> <output_dir> [manifest]
+```
+
+The client folder is only read. Without a manifest, `versions/trunk.txt` is looked for in and beside the client. Files whose name the manifest does not have go to `_unknown/`.
+
 ### pk_viewer
 
 Qt6 GUI for browsing and extracting PK archives. Requires Qt6.

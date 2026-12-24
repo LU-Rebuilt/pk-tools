@@ -70,7 +70,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          cp build/pk_extractor build/pk_viewer dist/
+          cp build/pk_extractor build/pk_unpack build/pk_viewer dist/
           cp LICENSE THIRD_PARTY_NOTICES "dist/"
           echo "Source code: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > "dist/SOURCE.txt"
           tar -czf ${{ inputs.artifact }}-linux-x86_64.tar.gz -C dist .
@@ -199,17 +199,19 @@ jobs:
           ARTIFACT: ${{ inputs.artifact }}
           FORMAT: ${{ inputs.macos_format }}
         run: |
-          for f in build/pk_extractor build/pk_viewer; do lipo "$f" -verify_arch x86_64 arm64; done
+          for f in build/pk_extractor build/pk_unpack build/pk_viewer; do lipo "$f" -verify_arch x86_64 arm64; done
           mkdir -p dist
           APP=dist/PKTools.app
           mkdir -p "$APP/Contents/MacOS"
-          cp build/pk_extractor build/pk_viewer "$APP/Contents/MacOS/"
+          # The command line programs beside the app, which starts the one with a window
+          cp build/pk_extractor build/pk_unpack dist/
+          cp build/pk_viewer "$APP/Contents/MacOS/"
           cat > "$APP/Contents/Info.plist" << 'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleExecutable</key><string>pk_extractor</string>
+            <key>CFBundleExecutable</key><string>pk_viewer</string>
             <key>CFBundleName</key><string>PKTools</string>
             <key>CFBundleIdentifier</key><string>com.lu-rebuilt.pktools</string>
             <key>CFBundleVersion</key><string>1.0</string>
@@ -226,9 +228,9 @@ jobs:
           # One archive for both architectures, under both of the names people download.
           out="$ARTIFACT-macos-arm64.$FORMAT"
           if [ "$FORMAT" = zip ]; then
-            (cd dist && zip -qry "../$out" PKTools.app)
+            (cd dist && zip -qry "../$out" pk_extractor pk_unpack PKTools.app)
           else
-            tar -czf "$out" -C dist PKTools.app
+            tar -czf "$out" -C dist pk_extractor pk_unpack PKTools.app
           fi
           cp "$out" "$ARTIFACT-macos-x86_64.$FORMAT"
 
