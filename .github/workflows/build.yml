@@ -71,6 +71,8 @@ jobs:
         run: |
           mkdir -p dist
           cp build/pk_extractor build/pk_viewer dist/
+          cp LICENSE THIRD_PARTY_NOTICES "dist/"
+          echo "Source code: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > "dist/SOURCE.txt"
           tar -czf ${{ inputs.artifact }}-linux-x86_64.tar.gz -C dist .
 
       - name: Upload artifact
@@ -135,6 +137,8 @@ jobs:
           for f in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
             [ -f "dist/$f" ] || { echo "::error::$f is missing from the package"; exit 1; }
           done
+          cp LICENSE THIRD_PARTY_NOTICES "dist/"
+          echo "Source code: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > "dist/SOURCE.txt"
           7z a ${{ inputs.artifact }}-windows-x86_64.zip ./dist/*
 
       - name: Upload artifact
@@ -213,6 +217,9 @@ jobs:
           </plist>
           PLIST
           macdeployqt "$APP" -verbose=1
+          mkdir -p "$APP/Contents/Resources"
+          cp LICENSE THIRD_PARTY_NOTICES "$APP/Contents/Resources/"
+          echo "Source code: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > "$APP/Contents/Resources/SOURCE.txt"
           # arm64 Macs run signed code only.
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep "$APP"
