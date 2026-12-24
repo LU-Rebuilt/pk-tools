@@ -1,13 +1,17 @@
 #include "main_window.h"
+#include "appearance.h"
 #include <QApplication>
 #include <QFileInfo>
+#include <QMenuBar>
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setOrganizationName("LU-Rebuilt");
     app.setApplicationName("PkViewer");
 
+    qt_common::applyAppearance();  // before the window is made
     pk_viewer::MainWindow window;
+    qt_common::addAppearanceMenu(window.menuBar());
     window.show();
 
     if (argc > 1) {
