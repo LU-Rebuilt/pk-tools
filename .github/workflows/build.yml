@@ -128,6 +128,13 @@ jobs:
           mkdir -p dist
           cp build/Release/*.exe dist/
           for exe in dist/*.exe; do windeployqt "$exe" 2>/dev/null || true; done
+          # Microsoft's C++ runtime, which not every PC has
+          VS=$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath)
+          CRT=$(ls -d "$(cygpath "$VS")"/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT | sort -V | tail -1)
+          cp "$CRT"/{msvcp140,vcruntime140,vcruntime140_1}.dll dist/
+          for f in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+            [ -f "dist/$f" ] || { echo "::error::$f is missing from the package"; exit 1; }
+          done
           7z a ${{ inputs.artifact }}-windows-x86_64.zip ./dist/*
 
       - name: Upload artifact
