@@ -30,6 +30,8 @@ The client folder is only read. Without a manifest, `versions/trunk.txt` is look
 
 ### pk_viewer
 
+![All packs of a packed client, with the names of their files](docs/images/pk-viewer.png)
+
 Qt6 GUI for browsing and extracting PK archives. Requires Qt6.
 
 ```
